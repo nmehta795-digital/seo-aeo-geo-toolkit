@@ -122,6 +122,7 @@ class CompetitorBenchmark:
     valid_count: int
     target_count: int
     domains: list[str] = field(default_factory=list)
+    used_serp_fallback: bool = False
 
 
 @dataclass
@@ -140,6 +141,7 @@ class ScoreResult:
     competitors_valid: int = 0
     competitors_target: int = TARGET_COMPETITORS
     benchmark_verified: bool = False
+    used_serp_fallback: bool = False
     blockers: list[str] = field(default_factory=list)
     recommendations: list[str] = field(default_factory=list)
     breakdown: dict[str, Any] = field(default_factory=dict)
@@ -207,7 +209,8 @@ def parse_markdown(raw_text: str) -> ParsedDocument:
 
         h_match = re.match(r"^(#{1,6})\s+(.+)$", stripped)
         if h_match:
-            headings.append((len(h_match.group(1)), h_match.group(2).strip(), idx))
+            clean_heading = h_match.group(2).strip().strip("*_").strip()
+            headings.append((len(h_match.group(1)), clean_heading, idx))
             in_table = False
             in_list = False
             continue
@@ -459,10 +462,10 @@ def fetch_competitor_text(url: str, cache_dir: Path, try_jina_on_403: bool = Fal
     return CompetitorFetchResult(url=url, domain=domain, text=extracted, word_count=wc, status_code=resp.status_code)
 
 
-def fetch_serper_urls(keyword: str, api_key: str, num: int = SERPER_NUM_RESULTS) -> list[str]:
-    """Query Serper.dev Google Search API for up to `num` organic competitor URLs."""
+def fetch_serper_data(keyword: str, api_key: str, num: int = SERPER_NUM_RESULTS) -> tuple[list[str], list[str]]:
+    """Query Serper.dev Google Search API for organic URLs and fallback snippet/PAA texts."""
     if not keyword.strip() or not api_key.strip():
-        return []
+        return [], []
     try:
         resp = httpx.post(
             "https://google.serper.dev/search",
@@ -472,9 +475,28 @@ def fetch_serper_urls(keyword: str, api_key: str, num: int = SERPER_NUM_RESULTS)
         )
         resp.raise_for_status()
         data = resp.json()
-        return [item["link"] for item in data.get("organic", []) if isinstance(item, dict) and item.get("link")]
+        urls = [item["link"] for item in data.get("organic", []) if isinstance(item, dict) and item.get("link")]
+        fallback_parts: list[str] = []
+        for item in data.get("organic", []):
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title", "")).strip()
+            snippet = str(item.get("snippet", "")).strip()
+            combined = f"{title}. {snippet}".strip(" .")
+            if combined:
+                fallback_parts.append(combined)
+        for paa in data.get("peopleAlsoAsk", []):
+            if not isinstance(paa, dict):
+                continue
+            question = str(paa.get("question", "")).strip()
+            snippet = str(paa.get("snippet", "")).strip()
+            title = str(paa.get("title", "")).strip()
+            combined = " ".join(p for p in (question, title, snippet) if p).strip()
+            if combined:
+                fallback_parts.append(combined)
+        return urls, fallback_parts
     except (httpx.HTTPError, ValueError):
-        return []
+        return [], []
 
 
 def collect_competitors(
@@ -503,13 +525,14 @@ def collect_competitors(
 
     serper_key = os.getenv("SERPER_API_KEY", "").strip()
     serper_used = False
+    serp_fallback_parts: list[str] = []
     should_query_serp = bool(serper_key and target_keyword.strip()) and (
         not manual_urls or len(valid_texts) < 3
     )
 
     if should_query_serp:
         serper_used = True
-        serp_urls = fetch_serper_urls(target_keyword, serper_key, num=SERPER_NUM_RESULTS)
+        serp_urls, serp_fallback_parts = fetch_serper_data(target_keyword, serper_key, num=SERPER_NUM_RESULTS)
         for url in serp_urls:
             if len(valid_texts) >= TARGET_COMPETITORS:
                 break
@@ -524,12 +547,25 @@ def collect_competitors(
             elif not quiet:
                 console.print(f"[dim]Skipped {res.error_reason}: {domain} -> trying next SERP result[/dim]")
 
+    full_valid_count = len(valid_texts)
+    used_serp_fallback = False
+    if full_valid_count < 2 and serp_fallback_parts:
+        fallback_corpus = "\n".join(serp_fallback_parts)
+        if len(fallback_corpus.split()) > 50:
+            valid_texts.append(fallback_corpus)
+            used_serp_fallback = True
+            if not quiet:
+                console.print(
+                    "[dim]Fewer than 2 full competitor articles succeeded; using SERP snippets fallback corpus.[/dim]"
+                )
+
     target_count = len(manual_urls) if (manual_urls and not serper_used) else TARGET_COMPETITORS
     return CompetitorBenchmark(
         texts=valid_texts,
-        valid_count=len(valid_texts),
+        valid_count=full_valid_count,
         target_count=target_count,
         domains=valid_domains,
+        used_serp_fallback=used_serp_fallback,
     )
 
 
@@ -835,7 +871,13 @@ def evaluate_file(
     benchmark_verified = benchmark.valid_count >= 2
     if not benchmark_verified:
         seo_score = min(seo_score, 30)
-        seo_recs.insert(0, "Insufficient competitor text — SEO benchmark unverified (SEO capped at 30/50).")
+        if benchmark.used_serp_fallback:
+            seo_recs.insert(
+                0,
+                "SERP snippets fallback used (<2 full competitor articles) — SEO capped at 30/50.",
+            )
+        else:
+            seo_recs.insert(0, "Insufficient competitor text — SEO benchmark unverified (SEO capped at 30/50).")
 
     raw_total = seo_score + ai_score
     final_total, gate = assign_gate(raw_total, blockers)
@@ -856,6 +898,7 @@ def evaluate_file(
         competitors_valid=benchmark.valid_count,
         competitors_target=benchmark.target_count,
         benchmark_verified=benchmark_verified,
+        used_serp_fallback=benchmark.used_serp_fallback,
         blockers=blockers,
         recommendations=seo_recs + ai_recs,
         breakdown={"seo": seo_bd, "ai": ai_bd},
@@ -881,6 +924,8 @@ def render_rich_report(results: list[ScoreResult], console: Console) -> None:
         items = r.blockers + r.recommendations[:3]
         notes = "\n".join(f"- {item}" for item in items[:4]) if items else "Publish-ready"
         comp_label = f"{r.competitors_valid}/{r.competitors_target} valid"
+        if r.used_serp_fallback:
+            comp_label += "\n(SERP snippets fallback)"
         comp_cell = f"[green]{comp_label}[/green]" if r.benchmark_verified else f"[yellow]{comp_label}[/yellow]"
         table.add_row(
             Path(r.file).name,
@@ -897,11 +942,18 @@ def render_rich_report(results: list[ScoreResult], console: Console) -> None:
     console.print(table)
     for r in results:
         if not r.benchmark_verified:
-            console.print(
-                f"[bold yellow]Warning ({Path(r.file).name}):[/bold yellow] "
-                f"Competitors: {r.competitors_valid}/{r.competitors_target} valid — "
-                "Insufficient competitor text — SEO benchmark unverified (SEO capped at 30/50)."
-            )
+            if r.used_serp_fallback:
+                console.print(
+                    f"[bold yellow]Warning ({Path(r.file).name}):[/bold yellow] "
+                    f"Competitors: {r.competitors_valid}/{r.competitors_target} valid (SERP snippets fallback) — "
+                    "Fewer than 2 full competitor articles fetched (SEO capped at 30/50)."
+                )
+            else:
+                console.print(
+                    f"[bold yellow]Warning ({Path(r.file).name}):[/bold yellow] "
+                    f"Competitors: {r.competitors_valid}/{r.competitors_target} valid — "
+                    "Insufficient competitor text — SEO benchmark unverified (SEO capped at 30/50)."
+                )
     greens = sum(1 for r in results if r.gate == "GREEN")
     yellows = sum(1 for r in results if r.gate == "YELLOW")
     reds = sum(1 for r in results if r.gate == "RED")
