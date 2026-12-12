@@ -10,17 +10,32 @@ Always adapt topic depth, word count, and internal linking to the target site's 
 - `growing` (DR 16–45): Hub-and-spoke cluster articles and comparisons, 1,200+ words, strong internal link bridges.
 - `established` (DR 46+, e.g. `thursd.com`): Competitive head terms and definitive guides, 1,500+ words, comprehensive entity coverage and primary-source citations.
 
-## 2. Draft Output & Required Frontmatter
+## 2. Two-Turn "Ideate -> Pick -> Auto-Write & Auto-Score" Workflow
+
+Whenever a user gives a broad seed keyword or topic idea without a finalized title:
+
+1. **Turn 1 — Topic Ideation & Stage Check (Pause for Approval)**:
+   - Propose **3 distinct, high-potential article angles** for the primary keyword (e.g., a comprehensive pillar guide, a step-by-step tactical playbook, and a cost/tools/comparison angle).
+   - For each option, show **Proposed H1 / SEO Title** (`<= 60 chars`), **Search & AI Intent**, and **Recommended Site Stage** (`established` for `thursd.com`, `growing`, or `zero-authority`).
+   - Stop and ask the user which option (`1`, `2`, or `3`) and target domain/stage to execute.
+2. **Turn 2 — Autonomous Drafting, Scoring & Self-Correction to 80+ GREEN**:
+   - Generate the complete Markdown article following all SEO/AEO/GEO rules (valid YAML frontmatter, 40–60 word Answer Capsules under H2s, Markdown comparison table, FAQ section with clean question headings, and concrete metrics) and save it to `drafts/<slug>.md`.
+   - Automatically run `cli/seo_scorer.py` on `drafts/<slug>.md` with `-s <stage>`.
+   - If the score is below `80` (`YELLOW` or `RED`), automatically revise `drafts/<slug>.md` to fix every item in `Top Action Items` and re-run `seo_scorer.py` (up to 3 passes) until it hits **`80+ GREEN`**.
+   - Present the **final scorecard (Score, Gate, Competitors, Word Count)** first, followed by the **complete finished Markdown article** (or file path) ready for CMS upload.
+
+## 3. Draft Output & Required Frontmatter
 
 Always save new articles inside `drafts/<slug>.md` with complete YAML frontmatter:
 
 ```yaml
 ---
 site: "thursd.com"
-target_keyword: "exact primary keyword"
-title: "SEO Title (50-65 chars)"
-meta_description: "Meta description with target keyword (120-160 chars)."
+primary_keyword: "exact primary keyword"
+title: "SEO Title (<= 60 chars)"
+description: "Meta description with primary keyword (120-160 chars)."
 slug: "url-friendly-slug"
+site_stage: "established" # zero-authority | growing | established
 author: "Author Name"
 last_updated: "YYYY-MM-DD"
 ---
@@ -28,9 +43,9 @@ last_updated: "YYYY-MM-DD"
 
 Never leave unresolved `[EDITOR ACTION]`, `[TODO]`, `[INSERT ...]`, `TBD`, or `{{...}}` placeholders in any finished draft.
 
-## 3. Mandatory QA Verification Loop
+## 4. Mandatory QA Verification Loop
 
-After writing or editing a draft, run the local scorer CLI and iterate automatically until the article achieves **`80+ GREEN`** with zero unresolved `[EDITOR ACTION]` placeholders:
+After writing or editing a draft, run the local scorer CLI and iterate automatically (up to 3 passes) until the article achieves **`80+ GREEN`** with zero unresolved `[EDITOR ACTION]` placeholders:
 
 - **Windows:**
   ```powershell
@@ -41,4 +56,4 @@ After writing or editing a draft, run the local scorer CLI and iterate automatic
   .venv/bin/python cli/seo_scorer.py drafts/<slug>.md -s <stage>
   ```
 
-If the score is `YELLOW` (`50–79`) or `RED` (`<50`), address the lowest-scoring recommendations or blockers and re-run the scorer until it passes `80+ GREEN`.
+If the score is `YELLOW` (`50–79`) or `RED` (`<50`), address every item in `Top Action Items` and re-run the scorer until it passes `80+ GREEN`.

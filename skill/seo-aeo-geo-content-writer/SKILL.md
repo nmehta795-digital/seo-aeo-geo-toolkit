@@ -14,7 +14,26 @@ Write and optimize long-form articles that rank in traditional search (SEO), win
 3. **Zero-Placeholder Hygiene**: Never leave unresolved placeholders (`[TODO]`, `[INSERT ...]`, `TBD`, `{{...}}`, `XXX`) or incomplete CMS frontmatter in a finished draft.
 4. **Gate-Verified Output**: Every draft must be scored with `cli/seo_scorer.py` and target **80+ (Green)** before publishing.
 
-## Workflow
+## Workflow: Two-Turn "Ideate -> Pick -> Auto-Write & Auto-Score"
+
+Whenever a user gives a broad seed keyword or topic idea without a finalized title, enforce this two-turn workflow:
+
+### Turn 1 — Topic Ideation & Stage Check (Pause for Approval)
+1. Propose **3 distinct, high-potential article angles** for the given primary keyword (e.g., a comprehensive pillar guide, a step-by-step tactical playbook, and a cost/tools/comparison angle).
+2. For each option, show:
+   - **Proposed H1 / SEO Title** (`<= 60 chars`)
+   - **Search & AI Intent** (who is searching and what problem it solves)
+   - **Recommended Site Stage** (`established` for `thursd.com`, `growing`, or `zero-authority`)
+3. **Stop** after presenting the 3 options and ask the user which option (`1`, `2`, or `3`) and target domain/stage to execute.
+
+### Turn 2 — Autonomous Drafting, Scoring & Self-Correction to 80+ GREEN
+Once the user picks an option:
+1. **Draft & Save**: Generate the complete Markdown article following all SEO/AEO/GEO rules (valid YAML frontmatter, 40–60 word Answer Capsules under H2s, Markdown comparison table, FAQ section with clean question headings, and concrete metrics) and save it to `drafts/<slug>.md`.
+2. **Auto-Score**: Automatically run the local scorer CLI in the terminal:
+   - Windows: `.venv\Scripts\python.exe cli\seo_scorer.py drafts\<slug>.md -s <stage>`
+   - macOS / Linux: `.venv/bin/python cli/seo_scorer.py drafts/<slug>.md -s <stage>`
+3. **Self-Correct to 80+ GREEN**: If the score is below `80` (`YELLOW` or `RED`), automatically revise `drafts/<slug>.md` to fix every item in `Top Action Items` and re-run `seo_scorer.py` (up to 3 passes) until it hits **80+ GREEN**.
+4. **Deliver**: Present the **final scorecard (Score, Gate, Competitors, Word Count)** first, followed by the **complete finished Markdown article** (or file path) ready for CMS upload.
 
 ### Step 1: Intake & Site-Stage Classification
 Collect or confirm:
