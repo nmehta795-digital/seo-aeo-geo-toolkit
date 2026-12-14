@@ -1061,7 +1061,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     """CLI entrypoint."""
-    load_dotenv()
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
     args = build_parser().parse_args()
     console = Console()
 
