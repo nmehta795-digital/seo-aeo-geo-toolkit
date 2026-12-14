@@ -47,6 +47,34 @@ SITE_STAGE_WORD_TARGETS = {
     "established": 1500,
 }
 
+VALID_INTENTS = ("informational", "commercial-review", "service-page", "product-page")
+INTENT_DRAFT_WORD_TARGETS = {
+    "service-page": 500,
+    "product-page": 300,
+}
+INTENT_MIN_COMPETITOR_WORDS = {
+    "informational": 600,
+    "commercial-review": 400,
+    "service-page": 500,
+    "product-page": 300,
+}
+COMMERCIAL_PATH_SEGMENTS = (
+    "/product/",
+    "/products/",
+    "/shop/",
+    "/collections/",
+    "/category/",
+    "/cart/",
+    "/pricing/",
+    "/services/",
+    "/service/",
+    "/contact/",
+    "/quote/",
+    "/agency/",
+    "/hire/",
+)
+TRANSACTIONAL_TITLE_PREFIXES = ("buy ", "shop ", "hire ", "order ", "pricing", "get a quote")
+
 TARGET_COMPETITORS = 5
 MIN_COMPETITOR_WORDS = 250
 SERPER_NUM_RESULTS = 20
@@ -107,6 +135,7 @@ class CompetitorFetchResult:
     domain: str
     text: str
     word_count: int
+    page_title: str = ""
     status_code: int | None = None
     error_reason: str = ""
     via_jina: bool = False
@@ -136,6 +165,7 @@ class ScoreResult:
     title: str
     primary_keyword: str
     site_stage: str
+    intent: str
     word_count: int
     seo_score: int
     ai_score: int
@@ -343,6 +373,49 @@ def _extract_clean_text(html: str) -> str:
     return extracted.strip()
 
 
+def _extract_page_title(html: str) -> str:
+    """Extract HTML <title> text if present."""
+    soup = BeautifulSoup(html, "html.parser")
+    if soup.title and soup.title.string:
+        return soup.title.string.strip()
+    return ""
+
+
+def check_url_intent(
+    url: str,
+    intent: str,
+    page_title: str = "",
+    word_count: int | None = None,
+) -> str | None:
+    """Return a rejection reason if URL/page violates the target Content Intent, else None."""
+    path = urlparse(url).path.lower()
+    is_root = path in ("", "/")
+
+    if intent == "informational":
+        if is_root:
+            return "homepage"
+        if any(seg in path for seg in COMMERCIAL_PATH_SEGMENTS):
+            return "non-article page"
+        title_lower = page_title.strip().lower()
+        if title_lower and title_lower.startswith(TRANSACTIONAL_TITLE_PREFIXES):
+            return "non-article page"
+    elif intent == "commercial-review":
+        if is_root:
+            return "homepage"
+        if "/cart/" in path or "/checkout/" in path:
+            return "non-article page"
+    elif intent in ("service-page", "product-page"):
+        if "/cart/" in path or "/checkout/" in path:
+            return "non-article page"
+
+    if word_count is not None:
+        min_words = INTENT_MIN_COMPETITOR_WORDS.get(intent, 600)
+        if word_count < min_words:
+            return f"thin ({word_count} words < {min_words})"
+
+    return None
+
+
 def _read_url_cache(cache_dir: Path, url: str) -> CompetitorFetchResult | None:
     """Read a valid 7-day cached competitor extraction from cache/*.json."""
     url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
@@ -359,6 +432,7 @@ def _read_url_cache(cache_dir: Path, url: str) -> CompetitorFetchResult | None:
                         domain=str(payload.get("domain", extract_domain(url))),
                         text=text,
                         word_count=wc,
+                        page_title=str(payload.get("page_title", "")),
                         status_code=200,
                     )
         except (ValueError, TypeError, OSError):
@@ -366,7 +440,14 @@ def _read_url_cache(cache_dir: Path, url: str) -> CompetitorFetchResult | None:
     return None
 
 
-def _write_url_cache(cache_dir: Path, url: str, domain: str, text: str, word_count: int) -> None:
+def _write_url_cache(
+    cache_dir: Path,
+    url: str,
+    domain: str,
+    text: str,
+    word_count: int,
+    page_title: str = "",
+) -> None:
     """Persist competitor extraction and metadata to 7-day cache/*.json."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
@@ -374,6 +455,7 @@ def _write_url_cache(cache_dir: Path, url: str, domain: str, text: str, word_cou
     payload = {
         "url": url,
         "domain": domain,
+        "page_title": page_title,
         "word_count": word_count,
         "cached_at": time.time(),
         "text": text,
@@ -483,6 +565,7 @@ def fetch_competitor_text(url: str, cache_dir: Path, try_jina_on_403: bool = Fal
         return CompetitorFetchResult(url=url, domain=domain, text="", word_count=0, error_reason=type(exc).__name__)
 
     extracted = _extract_clean_text(html)
+    page_title = _extract_page_title(html)
     wc = len(extracted.split())
     if wc < MIN_COMPETITOR_WORDS:
         return CompetitorFetchResult(
@@ -490,12 +573,20 @@ def fetch_competitor_text(url: str, cache_dir: Path, try_jina_on_403: bool = Fal
             domain=domain,
             text="",
             word_count=wc,
+            page_title=page_title,
             status_code=resp.status_code,
             error_reason=f"thin ({wc} words)",
         )
 
-    _write_url_cache(cache_dir, url, domain, extracted, wc)
-    return CompetitorFetchResult(url=url, domain=domain, text=extracted, word_count=wc, status_code=resp.status_code)
+    _write_url_cache(cache_dir, url, domain, extracted, wc, page_title=page_title)
+    return CompetitorFetchResult(
+        url=url,
+        domain=domain,
+        text=extracted,
+        word_count=wc,
+        page_title=page_title,
+        status_code=resp.status_code,
+    )
 
 
 def fetch_serper_data(keyword: str, api_key: str, num: int = SERPER_NUM_RESULTS) -> tuple[list[str], list[str]]:
@@ -535,17 +626,57 @@ def fetch_serper_data(keyword: str, api_key: str, num: int = SERPER_NUM_RESULTS)
         return [], []
 
 
+def _process_serp_candidates(
+    serp_urls: list[str],
+    intent: str,
+    cache_dir: Path,
+    console: Console,
+    quiet: bool,
+    seen_domains: set[str],
+    valid_domains: list[str],
+    valid_texts: list[str],
+    competitor_urls: list[dict[str, Any]],
+) -> None:
+    """Filter and fetch SERP candidate URLs until TARGET_COMPETITORS are collected."""
+    for url in serp_urls:
+        if len(valid_texts) >= TARGET_COMPETITORS:
+            break
+        domain = extract_domain(url)
+        if not domain or domain in seen_domains:
+            continue
+        pre_reject = check_url_intent(url, intent)
+        if pre_reject:
+            if not quiet:
+                console.print(f"[dim]Skipped {pre_reject}: {domain} -> trying next SERP result[/dim]")
+            continue
+        res = fetch_competitor_text(url, cache_dir, try_jina_on_403=False)
+        if not res.ok:
+            if not quiet:
+                console.print(f"[dim]Skipped {res.error_reason}: {domain} -> trying next SERP result[/dim]")
+            continue
+        post_reject = check_url_intent(url, intent, page_title=res.page_title, word_count=res.word_count)
+        if post_reject:
+            if not quiet:
+                console.print(f"[dim]Skipped {post_reject}: {domain} -> trying next SERP result[/dim]")
+            continue
+        seen_domains.add(domain)
+        valid_domains.append(domain)
+        valid_texts.append(res.text)
+        competitor_urls.append({"url": res.url, "word_count": res.word_count})
+
+
 def collect_competitors(
     manual_urls: list[str],
     target_keyword: str,
     cache_dir: Path,
     console: Console,
     quiet: bool = False,
+    intent: str = "informational",
 ) -> CompetitorBenchmark:
-    """Collect up to 5 valid distinct competitor domains with automatic replacement and 7-day cache."""
+    """Collect up to 5 valid distinct competitor domains with intent filtering and 7-day cache."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     serp_cache_key = hashlib.sha256(
-        f"{','.join(manual_urls)}::{target_keyword.strip().lower()}".encode("utf-8")
+        f"{','.join(manual_urls)}::{target_keyword.strip().lower()}::{intent}".encode("utf-8")
     ).hexdigest()[:16]
     serp_cache_file = cache_dir / f"benchmark_{serp_cache_key}.json"
     if not manual_urls and serp_cache_file.exists():
@@ -559,7 +690,9 @@ def collect_competitors(
                     u = str(entry.get("url", ""))
                     if u:
                         res = _read_url_cache(cache_dir, u)
-                        if res is not None:
+                        if res is not None and not check_url_intent(
+                            res.url, intent, page_title=res.page_title, word_count=res.word_count
+                        ):
                             texts.append(res.text)
                             valid_entries.append({"url": res.url, "word_count": res.word_count})
                 if len(valid_entries) >= 2:
@@ -602,20 +735,34 @@ def collect_competitors(
     if should_query_serp:
         serper_used = True
         serp_urls, serp_fallback_parts = fetch_serper_data(target_keyword, serper_key, num=SERPER_NUM_RESULTS)
-        for url in serp_urls:
-            if len(valid_texts) >= TARGET_COMPETITORS:
-                break
-            domain = extract_domain(url)
-            if not domain or domain in seen_domains:
-                continue
-            res = fetch_competitor_text(url, cache_dir, try_jina_on_403=False)
-            if res.ok:
-                seen_domains.add(domain)
-                valid_domains.append(domain)
-                valid_texts.append(res.text)
-                competitor_urls.append({"url": res.url, "word_count": res.word_count})
-            elif not quiet:
-                console.print(f"[dim]Skipped {res.error_reason}: {domain} -> trying next SERP result[/dim]")
+        _process_serp_candidates(
+            serp_urls,
+            intent,
+            cache_dir,
+            console,
+            quiet,
+            seen_domains,
+            valid_domains,
+            valid_texts,
+            competitor_urls,
+        )
+        if intent == "informational" and len(valid_texts) < 3:
+            editorial_query = f"{target_keyword.strip()} guide OR blog OR tips"
+            if not quiet:
+                console.print(f"[dim]Running editorial fallback search: {editorial_query}[/dim]")
+            extra_urls, extra_fallback = fetch_serper_data(editorial_query, serper_key, num=SERPER_NUM_RESULTS)
+            serp_fallback_parts.extend(extra_fallback)
+            _process_serp_candidates(
+                extra_urls,
+                intent,
+                cache_dir,
+                console,
+                quiet,
+                seen_domains,
+                valid_domains,
+                valid_texts,
+                competitor_urls,
+            )
 
     full_valid_count = len(valid_texts)
     used_serp_fallback = False
@@ -635,6 +782,7 @@ def collect_competitors(
             json.dumps(
                 {
                     "keyword": target_keyword,
+                    "intent": intent,
                     "cached_at": time.time(),
                     "target_count": target_count,
                     "used_serp_fallback": used_serp_fallback,
@@ -690,6 +838,7 @@ def score_traditional_seo(
     primary_kw: str,
     site_stage: str,
     competitor_texts: list[str],
+    intent: str = "informational",
 ) -> tuple[int, dict[str, int], list[str]]:
     """Score Traditional SEO signals out of 50 points."""
     recs: list[str] = []
@@ -790,7 +939,7 @@ def score_traditional_seo(
     else:
         recs.append("Ensure exactly one H1 heading and multiple H2 subheadings.")
 
-    target_words = SITE_STAGE_WORD_TARGETS.get(site_stage, 900)
+    target_words = INTENT_DRAFT_WORD_TARGETS.get(intent, SITE_STAGE_WORD_TARGETS.get(site_stage, 900))
     if word_count >= target_words:
         struct_pts += 5
     elif word_count >= int(target_words * 0.7):
@@ -941,6 +1090,7 @@ def evaluate_file(
     keyword_override: str | None,
     stage_override: str | None,
     benchmark: CompetitorBenchmark,
+    intent_override: str | None = None,
 ) -> ScoreResult:
     """Run full SEO + AEO + GEO evaluation on a single Markdown file."""
     raw_text = file_path.read_text(encoding="utf-8", errors="ignore")
@@ -951,8 +1101,13 @@ def evaluate_file(
     site_stage = (stage_override or str(doc.frontmatter.get("site_stage", "zero-authority"))).strip().lower()
     if site_stage not in SITE_STAGE_WORD_TARGETS:
         site_stage = "zero-authority"
+    intent = (intent_override or str(doc.frontmatter.get("intent", "informational"))).strip().lower()
+    if intent not in VALID_INTENTS:
+        intent = "informational"
 
-    seo_score, seo_bd, seo_recs = score_traditional_seo(doc, primary_kw, site_stage, benchmark.texts)
+    seo_score, seo_bd, seo_recs = score_traditional_seo(
+        doc, primary_kw, site_stage, benchmark.texts, intent=intent
+    )
     ai_score, ai_bd, ai_recs = score_ai_extractability(doc)
 
     benchmark_verified = benchmark.valid_count >= 2
@@ -977,6 +1132,7 @@ def evaluate_file(
         title=str(doc.frontmatter.get("title", file_path.stem)),
         primary_keyword=primary_kw or "(none)",
         site_stage=site_stage,
+        intent=intent,
         word_count=len(doc.words),
         seo_score=seo_score,
         ai_score=ai_score,
@@ -998,6 +1154,7 @@ def render_rich_report(results: list[ScoreResult], console: Console) -> None:
     table = Table(title="SEO + AEO + GEO Dual-Scoring QA Report", box=box.ROUNDED, show_lines=True)
     table.add_column("File", style="cyan", no_wrap=True)
     table.add_column("Stage", style="magenta")
+    table.add_column("Intent", style="blue")
     table.add_column("Words", justify="right")
     table.add_column("Competitors", justify="center")
     table.add_column("SEO (50)", justify="right")
@@ -1018,6 +1175,7 @@ def render_rich_report(results: list[ScoreResult], console: Console) -> None:
         table.add_row(
             Path(r.file).name,
             r.site_stage,
+            r.intent,
             str(r.word_count),
             comp_cell,
             str(r.seo_score),
@@ -1069,6 +1227,7 @@ def write_csv_report(results: list[ScoreResult], csv_path: Path) -> None:
         "title",
         "primary_keyword",
         "site_stage",
+        "intent",
         "word_count",
         "competitors_valid",
         "competitors_target",
@@ -1091,6 +1250,7 @@ def write_csv_report(results: list[ScoreResult], csv_path: Path) -> None:
                     "title": r.title,
                     "primary_keyword": r.primary_keyword,
                     "site_stage": r.site_stage,
+                    "intent": r.intent,
                     "word_count": r.word_count,
                     "competitors_valid": r.competitors_valid,
                     "competitors_target": r.competitors_target,
@@ -1140,6 +1300,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override site authority stage from frontmatter",
     )
     parser.add_argument(
+        "-i",
+        "--intent",
+        choices=list(VALID_INTENTS),
+        help="Override content intent from frontmatter (default: informational)",
+    )
+    parser.add_argument(
         "-u",
         "--competitor-urls",
         nargs="*",
@@ -1185,7 +1351,10 @@ def main() -> int:
         raw_text = f.read_text(encoding="utf-8", errors="ignore")
         doc = parse_markdown(raw_text)
         target_kw = (args.keyword or str(doc.frontmatter.get("primary_keyword", ""))).strip()
-        cache_key = f"{','.join(args.competitor_urls)}::{target_kw.lower()}"
+        target_intent = (args.intent or str(doc.frontmatter.get("intent", "informational"))).strip().lower()
+        if target_intent not in VALID_INTENTS:
+            target_intent = "informational"
+        cache_key = f"{','.join(args.competitor_urls)}::{target_kw.lower()}::{target_intent}"
         if cache_key not in benchmark_cache:
             benchmark_cache[cache_key] = collect_competitors(
                 manual_urls=args.competitor_urls,
@@ -1193,8 +1362,17 @@ def main() -> int:
                 cache_dir=cache_dir,
                 console=console,
                 quiet=args.json,
+                intent=target_intent,
             )
-        results.append(evaluate_file(f, args.keyword, args.stage, benchmark_cache[cache_key]))
+        results.append(
+            evaluate_file(
+                f,
+                args.keyword,
+                args.stage,
+                benchmark_cache[cache_key],
+                intent_override=args.intent,
+            )
+        )
 
     if args.json:
         print(json.dumps([asdict(r) for r in results], indent=2))

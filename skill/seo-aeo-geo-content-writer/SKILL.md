@@ -18,22 +18,27 @@ Write and optimize long-form articles that rank in traditional search (SEO), win
 
 Whenever a user gives a broad seed keyword or topic idea without a finalized title, enforce this two-turn workflow:
 
-### Turn 1 — Topic Ideation & Stage Check (Pause for Approval)
-1. Propose **3 distinct, high-potential article angles** for the given primary keyword (e.g., a comprehensive pillar guide, a step-by-step tactical playbook, and a cost/tools/comparison angle).
-2. For each option, show:
+### Turn 1 — Intent + Topic Ideation & Stage Check (Pause for Approval)
+1. Ask the user to confirm **Content Intent**:
+   - `1. Informational Blog/Guide` (`informational` — default for `thursd.com`)
+   - `2. Commercial Review/Listicle` (`commercial-review`)
+   - `3. Commercial Service Page` (`service-page`)
+   - `4. E-Commerce Product/Category Page` (`product-page`)
+2. Propose **3 distinct, high-potential article angles** for the given primary keyword (e.g., a comprehensive pillar guide, a step-by-step tactical playbook, and a cost/tools/comparison angle).
+3. For each option, show:
    - **Proposed H1 / SEO Title** (`<= 60 chars`)
    - **Search & AI Intent** (who is searching and what problem it solves)
    - **Recommended Site Stage** (`established` for `thursd.com`, `growing`, or `zero-authority`)
-3. **Stop** after presenting the 3 options and ask the user which option (`1`, `2`, or `3`) and target domain/stage to execute.
+4. **Stop** after presenting the intent choices and 3 options, and ask the user which option (`1`, `2`, or `3`), **Content Intent**, and **Site Stage** to execute.
 
 ### Turn 2 — Autonomous Drafting, Scoring & Self-Correction to 80+ GREEN
 Once the user picks an option:
-1. **Draft & Save**: Generate the complete Markdown article following all SEO/AEO/GEO rules (valid YAML frontmatter, 40–60 word Answer Capsules under H2s, Markdown comparison table, FAQ section with clean question headings, and concrete metrics) and save it to `drafts/<slug>.md`.
+1. **Draft & Save**: Generate the complete Markdown article following all SEO/AEO/GEO rules (valid YAML frontmatter including `intent: <chosen_intent>`, 40–60 word Answer Capsules under H2s, Markdown comparison table, FAQ section with clean question headings, and concrete metrics) and save it to `drafts/<slug>.md`.
 2. **Auto-Score**: Automatically run the local scorer CLI in the terminal:
-   - Windows: `.venv\Scripts\python.exe cli\seo_scorer.py drafts\<slug>.md -s <stage>`
-   - macOS / Linux: `.venv/bin/python cli/seo_scorer.py drafts/<slug>.md -s <stage>`
+   - Windows: `.venv\Scripts\python.exe cli\seo_scorer.py drafts\<slug>.md -s <stage> -i <intent>`
+   - macOS / Linux: `.venv/bin/python cli/seo_scorer.py drafts/<slug>.md -s <stage> -i <intent>`
 3. **Self-Correct to 80+ GREEN**: If the score is below `80` (`YELLOW` or `RED`), automatically revise `drafts/<slug>.md` to fix every item in `Top Action Items` and re-run `seo_scorer.py` (up to 3 passes) until it hits **80+ GREEN**.
-4. **Deliver**: Present the **final scorecard (Score, Gate, Competitors, Word Count)** first, followed by the **complete finished Markdown article** (or file path) ready for CMS upload.
+4. **Deliver**: Present the **final scorecard (Final Score & Gate `80+ GREEN`, Word Count & Site Stage, Intent, and Benchmarked Competitor URLs from `competitor_urls`)** first, followed by the **complete finished Markdown article** (or file path) ready for CMS upload.
 
 ### Step 1: Intake & Site-Stage Classification
 Collect or confirm:
@@ -71,6 +76,7 @@ secondary_keywords:
   - "secondary term one"
   - "secondary term two"
 site_stage: "zero-authority" # zero-authority | growing | established
+intent: "informational" # informational | commercial-review | service-page | product-page
 author: "Author Name"
 date: "YYYY-MM-DD"
 ---
@@ -92,7 +98,7 @@ If the agent's terminal sandbox blocks outbound network requests, `seo_scorer.py
 1. Compute the **Uncapped Score** (`sum(breakdown.seo.values()) + ai_score`, e.g., `50 + 50 = 100/100`) and clearly report it as passing when `>= 80` with `0` blockers.
 2. Give the user the one-line local PowerShell command to verify against live competitors from their own terminal:
    ```powershell
-   .venv\Scripts\python.exe cli\seo_scorer.py drafts\<slug>.md -s <stage>
+   .venv\Scripts\python.exe cli\seo_scorer.py drafts\<slug>.md -s <stage> -i <intent>
    ```
 
 #### Post-Writing Scorecard Summary

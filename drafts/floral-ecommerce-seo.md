@@ -8,6 +8,7 @@ secondary_keywords:
   - "same day flower delivery seo"
   - "core web vitals for ecommerce"
 site_stage: "established"
+intent: "informational"
 title: "Floral Ecommerce SEO: Website Architecture & Schema Playbook"
 description: "Master floral ecommerce seo with this technical playbook for flower shop architecture, Florist JSON-LD schema, WebP speed, and evergreen seasonal URLs."
 meta_description: "Master floral ecommerce seo with this technical playbook for flower shop architecture, Florist JSON-LD schema, WebP speed, and evergreen seasonal URLs."
