@@ -19,19 +19,22 @@ Write and optimize long-form articles that rank in traditional search (SEO), win
 Whenever a user gives a broad seed keyword or topic idea without a finalized title, enforce this two-turn workflow:
 
 ### Turn 1 — Intent + Topic Ideation & Stage Check (Pause for Approval)
-1. Ask the user to confirm **Content Intent**:
-   - `1. Informational Blog/Guide` (`informational` — default for `thursd.com`)
-   - `2. Commercial Review/Listicle` (`commercial-review`)
-   - `3. Commercial Service Page` (`service-page`)
-   - `4. E-Commerce Product/Category Page` (`product-page`)
-2. Propose **3 distinct, high-potential article angles** for the given primary keyword (e.g., a comprehensive pillar guide, a step-by-step tactical playbook, and a cost/tools/comparison angle).
-3. For each option, show:
-   - **Proposed H1 / SEO Title** (`<= 60 chars`)
-   - **Search & AI Intent** (who is searching and what problem it solves)
-   - **Recommended Site Stage** (`established` for `thursd.com`, `growing`, or `zero-authority`)
-4. **Suggested AI Search Prompts**: Always output **3 Suggested AI Search Prompts** the writer can paste into free ChatGPT Search or Perplexity to grab top cited URLs, followed by:
-   *"Paste any URLs ChatGPT or Perplexity cited if you want me to reverse-engineer and out-rank them."*
-5. **Stop** after presenting the intent choices, 3 options, and AI prompts, and ask the user which option (`1`, `2`, or `3`), **Content Intent**, **Site Stage**, and any AI-cited URLs to execute.
+**MANDATORY HARD STOP — DO NOT WRITE THE ARTICLE YET:** Whenever a user gives a primary keyword or topic request without explicitly stating both a finalized title AND an approved intent, you MUST stop after Turn 1 and wait for the user's reply before generating any article draft.
+
+In Turn 1, always present:
+- **Question 1 — Content Intent:** Ask the user to pick:
+  1. `Informational Blog/Guide` (`informational` — default for `thursd.com`)
+  2. `Commercial Review/Listicle` (`commercial-review`)
+  3. `Commercial Service Page` (`service-page`)
+  4. `E-Commerce Product/Category Page` (`product-page`)
+- **Question 2 — Topic Angle (3 Options):** Show 3 distinct, high-potential article angles for the primary keyword. For each option, show:
+  - **Proposed H1 / SEO Title** (`<= 60 chars`)
+  - **Target Search & AI Intent** (who is searching and what problem it solves)
+  - **Recommended Site Stage** (`established` for `thursd.com`, `growing`, or `zero-authority`)
+- **Question 3 — Optional Competitor / AI-Cited URLs:** Output **3 Suggested AI Search Prompts** the writer can paste into free Perplexity or ChatGPT Search to grab top cited URLs, and invite them to paste any specific competitor or AI-cited URLs they want benchmarked before drafting:
+  *"Paste any URLs ChatGPT or Perplexity cited if you want me to reverse-engineer and out-rank them."*
+
+Stop and wait for the user's reply before drafting.
 
 ### Turn 2 — Autonomous Drafting, Scoring & Self-Correction to 80+ GREEN
 Once the user picks an option:

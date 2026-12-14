@@ -12,14 +12,13 @@ Always adapt topic depth, word count, and internal linking to the target site's 
 
 ## 2. Two-Turn "Ideate -> Pick -> Auto-Write & Auto-Score" Workflow
 
-Whenever a user gives a broad seed keyword or topic idea without a finalized title:
+**MANDATORY HARD STOP — DO NOT WRITE THE ARTICLE YET:** Whenever a user gives a primary keyword or topic request without explicitly stating both a finalized title AND an approved intent, you MUST stop after Turn 1 and wait for the user's reply before generating any article draft.
 
 1. **Turn 1 — Intent + Topic Ideation & Stage Check (Pause for Approval)**:
-   - Ask the user to confirm **Content Intent** (`1. Informational Blog/Guide` [default for `thursd.com`], `2. Commercial Review/Listicle`, `3. Commercial Service Page`, `4. E-Commerce Product/Category Page`).
-   - Propose **3 distinct, high-potential article angles** for the primary keyword (e.g., a comprehensive pillar guide, a step-by-step tactical playbook, and a cost/tools/comparison angle).
-   - For each option, show **Proposed H1 / SEO Title** (`<= 60 chars`), **Search & AI Intent**, and **Recommended Site Stage** (`established` for `thursd.com`, `growing`, or `zero-authority`).
-   - Output **3 Suggested AI Search Prompts** the writer can paste into free ChatGPT Search or Perplexity to grab top cited URLs, plus: *"Paste any URLs ChatGPT or Perplexity cited if you want me to reverse-engineer and out-rank them."*
-   - Stop and ask the user which option (`1`, `2`, or `3`), **Content Intent**, target domain/stage, and any AI-cited URLs to execute.
+   - **Question 1 — Content Intent:** Ask the user to pick `1. Informational Blog/Guide` (default for `thursd.com`), `2. Commercial Review/Listicle`, `3. Commercial Service Page`, or `4. E-Commerce Product/Category Page`.
+   - **Question 2 — Topic Angle (3 Options):** Show 3 proposed H1/SEO titles (`<= 60 chars`), target search intent, and recommended Site Stage (`established` for `thursd.com`, `growing`, or `zero-authority`).
+   - **Question 3 — Optional Competitor / AI-Cited URLs:** Include 3 suggested prompts they can test in free Perplexity/ChatGPT Search, and invite them to paste any specific competitor or AI-cited URLs they want benchmarked before drafting (*"Paste any URLs ChatGPT or Perplexity cited if you want me to reverse-engineer and out-rank them."*).
+   - **Stop** and wait for the user's reply before drafting.
 2. **Turn 2 — Autonomous Drafting, Scoring & Self-Correction to 80+ GREEN**:
    - Generate the complete Markdown article following all SEO/AEO/GEO rules (valid YAML frontmatter including `intent: <chosen_intent>` and `ai_cited_urls:` if cited URLs were provided, 40–60 word Answer Capsules under H2s, Markdown comparison table, FAQ section with clean question headings, and concrete metrics) and save it to `drafts/<slug>.md`.
    - Automatically run `cli/seo_scorer.py` on `drafts/<slug>.md` with `-s <stage> -i <intent>` (and `-c <cited_urls>` if provided outside frontmatter).
