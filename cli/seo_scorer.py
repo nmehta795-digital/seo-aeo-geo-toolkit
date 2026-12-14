@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,7 @@ SITE_STAGE_WORD_TARGETS = {
 TARGET_COMPETITORS = 5
 MIN_COMPETITOR_WORDS = 250
 SERPER_NUM_RESULTS = 20
+CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
 
 CHROME_HEADERS = {
     "User-Agent": (
@@ -122,6 +124,7 @@ class CompetitorBenchmark:
     valid_count: int
     target_count: int
     domains: list[str] = field(default_factory=list)
+    competitor_urls: list[dict[str, Any]] = field(default_factory=list)
     used_serp_fallback: bool = False
 
 
@@ -142,6 +145,7 @@ class ScoreResult:
     competitors_target: int = TARGET_COMPETITORS
     benchmark_verified: bool = False
     used_serp_fallback: bool = False
+    competitor_urls: list[dict[str, Any]] = field(default_factory=list)
     blockers: list[str] = field(default_factory=list)
     recommendations: list[str] = field(default_factory=list)
     breakdown: dict[str, Any] = field(default_factory=dict)
@@ -339,6 +343,44 @@ def _extract_clean_text(html: str) -> str:
     return extracted.strip()
 
 
+def _read_url_cache(cache_dir: Path, url: str) -> CompetitorFetchResult | None:
+    """Read a valid 7-day cached competitor extraction from cache/*.json."""
+    url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+    json_cache = cache_dir / f"comp_{url_hash}.json"
+    if json_cache.exists():
+        try:
+            payload = json.loads(json_cache.read_text(encoding="utf-8", errors="ignore"))
+            if time.time() - float(payload.get("cached_at", 0)) <= CACHE_TTL_SECONDS:
+                text = str(payload.get("text", "")).strip()
+                wc = int(payload.get("word_count", len(text.split())))
+                if wc >= MIN_COMPETITOR_WORDS:
+                    return CompetitorFetchResult(
+                        url=str(payload.get("url", url)),
+                        domain=str(payload.get("domain", extract_domain(url))),
+                        text=text,
+                        word_count=wc,
+                        status_code=200,
+                    )
+        except (ValueError, TypeError, OSError):
+            pass
+    return None
+
+
+def _write_url_cache(cache_dir: Path, url: str, domain: str, text: str, word_count: int) -> None:
+    """Persist competitor extraction and metadata to 7-day cache/*.json."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+    json_cache = cache_dir / f"comp_{url_hash}.json"
+    payload = {
+        "url": url,
+        "domain": domain,
+        "word_count": word_count,
+        "cached_at": time.time(),
+        "text": text,
+    }
+    json_cache.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
 def fetch_via_jina(url: str, cache_dir: Path) -> CompetitorFetchResult:
     """Fallback fetch via https://r.jina.ai/<url> with a 12s timeout."""
     domain = extract_domain(url)
@@ -372,9 +414,7 @@ def fetch_via_jina(url: str, cache_dir: Path) -> CompetitorFetchResult:
                 error_reason=f"thin ({wc} words via Jina)",
                 via_jina=True,
             )
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
-        (cache_dir / f"comp_{url_hash}.txt").write_text(text, encoding="utf-8")
+        _write_url_cache(cache_dir, url, domain, text, wc)
         return CompetitorFetchResult(
             url=url,
             domain=domain,
@@ -393,13 +433,9 @@ def fetch_competitor_text(url: str, cache_dir: Path, try_jina_on_403: bool = Fal
     """Fetch and extract clean text from a competitor URL with Chrome headers and caching."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     domain = extract_domain(url)
-    url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
-    cache_file = cache_dir / f"comp_{url_hash}.txt"
-    if cache_file.exists():
-        cached = cache_file.read_text(encoding="utf-8", errors="ignore").strip()
-        wc = len(cached.split())
-        if wc >= MIN_COMPETITOR_WORDS:
-            return CompetitorFetchResult(url=url, domain=domain, text=cached, word_count=wc, status_code=200)
+    cached_res = _read_url_cache(cache_dir, url)
+    if cached_res is not None:
+        return cached_res
 
     try:
         resp = httpx.get(
@@ -458,7 +494,7 @@ def fetch_competitor_text(url: str, cache_dir: Path, try_jina_on_403: bool = Fal
             error_reason=f"thin ({wc} words)",
         )
 
-    cache_file.write_text(extracted, encoding="utf-8")
+    _write_url_cache(cache_dir, url, domain, extracted, wc)
     return CompetitorFetchResult(url=url, domain=domain, text=extracted, word_count=wc, status_code=resp.status_code)
 
 
@@ -506,10 +542,42 @@ def collect_competitors(
     console: Console,
     quiet: bool = False,
 ) -> CompetitorBenchmark:
-    """Collect up to 5 valid distinct competitor domains with automatic replacement."""
+    """Collect up to 5 valid distinct competitor domains with automatic replacement and 7-day cache."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    serp_cache_key = hashlib.sha256(
+        f"{','.join(manual_urls)}::{target_keyword.strip().lower()}".encode("utf-8")
+    ).hexdigest()[:16]
+    serp_cache_file = cache_dir / f"benchmark_{serp_cache_key}.json"
+    if not manual_urls and serp_cache_file.exists():
+        try:
+            cached = json.loads(serp_cache_file.read_text(encoding="utf-8", errors="ignore"))
+            if time.time() - float(cached.get("cached_at", 0)) <= CACHE_TTL_SECONDS:
+                entries = cached.get("competitor_urls", [])
+                texts: list[str] = []
+                valid_entries: list[dict[str, Any]] = []
+                for entry in entries:
+                    u = str(entry.get("url", ""))
+                    if u:
+                        res = _read_url_cache(cache_dir, u)
+                        if res is not None:
+                            texts.append(res.text)
+                            valid_entries.append({"url": res.url, "word_count": res.word_count})
+                if len(valid_entries) >= 2:
+                    return CompetitorBenchmark(
+                        texts=texts,
+                        valid_count=len(valid_entries),
+                        target_count=int(cached.get("target_count", TARGET_COMPETITORS)),
+                        domains=[extract_domain(e["url"]) for e in valid_entries],
+                        competitor_urls=valid_entries,
+                        used_serp_fallback=bool(cached.get("used_serp_fallback", False)),
+                    )
+        except (ValueError, TypeError, OSError):
+            pass
+
     valid_texts: list[str] = []
     seen_domains: set[str] = set()
     valid_domains: list[str] = []
+    competitor_urls: list[dict[str, Any]] = []
 
     for url in manual_urls:
         domain = extract_domain(url)
@@ -520,6 +588,7 @@ def collect_competitors(
             seen_domains.add(domain)
             valid_domains.append(domain)
             valid_texts.append(res.text)
+            competitor_urls.append({"url": res.url, "word_count": res.word_count})
         elif not quiet:
             console.print(f"[dim]Skipped {res.error_reason}: {domain}[/dim]")
 
@@ -544,6 +613,7 @@ def collect_competitors(
                 seen_domains.add(domain)
                 valid_domains.append(domain)
                 valid_texts.append(res.text)
+                competitor_urls.append({"url": res.url, "word_count": res.word_count})
             elif not quiet:
                 console.print(f"[dim]Skipped {res.error_reason}: {domain} -> trying next SERP result[/dim]")
 
@@ -560,11 +630,28 @@ def collect_competitors(
                 )
 
     target_count = len(manual_urls) if (manual_urls and not serper_used) else TARGET_COMPETITORS
+    if not manual_urls and competitor_urls:
+        serp_cache_file.write_text(
+            json.dumps(
+                {
+                    "keyword": target_keyword,
+                    "cached_at": time.time(),
+                    "target_count": target_count,
+                    "used_serp_fallback": used_serp_fallback,
+                    "competitor_urls": competitor_urls,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
     return CompetitorBenchmark(
         texts=valid_texts,
         valid_count=full_valid_count,
         target_count=target_count,
         domains=valid_domains,
+        competitor_urls=competitor_urls,
         used_serp_fallback=used_serp_fallback,
     )
 
@@ -899,6 +986,7 @@ def evaluate_file(
         competitors_target=benchmark.target_count,
         benchmark_verified=benchmark_verified,
         used_serp_fallback=benchmark.used_serp_fallback,
+        competitor_urls=benchmark.competitor_urls,
         blockers=blockers,
         recommendations=seo_recs + ai_recs,
         breakdown={"seo": seo_bd, "ai": ai_bd},
@@ -941,6 +1029,14 @@ def render_rich_report(results: list[ScoreResult], console: Console) -> None:
 
     console.print(table)
     for r in results:
+        console.print(f"\n[bold cyan]Benchmarked Competitor URLs ({Path(r.file).name}):[/bold cyan]")
+        if r.competitor_urls:
+            for item in r.competitor_urls:
+                console.print(f"  - {item['url']} ({item['word_count']:,} words)")
+        else:
+            console.print("  - [dim](none)[/dim]")
+
+    for r in results:
         if not r.benchmark_verified:
             if r.used_serp_fallback:
                 console.print(
@@ -977,6 +1073,7 @@ def write_csv_report(results: list[ScoreResult], csv_path: Path) -> None:
         "competitors_valid",
         "competitors_target",
         "benchmark_verified",
+        "competitor_urls",
         "seo_score",
         "ai_score",
         "total_score",
@@ -998,6 +1095,7 @@ def write_csv_report(results: list[ScoreResult], csv_path: Path) -> None:
                     "competitors_valid": r.competitors_valid,
                     "competitors_target": r.competitors_target,
                     "benchmark_verified": r.benchmark_verified,
+                    "competitor_urls": "; ".join(item["url"] for item in r.competitor_urls),
                     "seo_score": r.seo_score,
                     "ai_score": r.ai_score,
                     "total_score": r.total_score,

@@ -22,7 +22,7 @@ Whenever a user gives a broad seed keyword or topic idea without a finalized tit
    - Generate the complete Markdown article following all SEO/AEO/GEO rules (valid YAML frontmatter, 40–60 word Answer Capsules under H2s, Markdown comparison table, FAQ section with clean question headings, and concrete metrics) and save it to `drafts/<slug>.md`.
    - Automatically run `cli/seo_scorer.py` on `drafts/<slug>.md` with `-s <stage>`.
    - If the score is below `80` (`YELLOW` or `RED`), automatically revise `drafts/<slug>.md` to fix every item in `Top Action Items` and re-run `seo_scorer.py` (up to 3 passes) until it hits **`80+ GREEN`**.
-   - Present the **final scorecard (Score, Gate, Competitors, Word Count)** first, followed by the **complete finished Markdown article** (or file path) ready for CMS upload.
+   - Present the **final scorecard (Final Score & Gate `80+ GREEN`, Word Count & Site Stage, and Benchmarked Competitor URLs from `competitor_urls`)** first, followed by the **complete finished Markdown article** (or file path) ready for CMS upload.
 
 ## 3. Draft Output & Required Frontmatter
 
@@ -57,3 +57,10 @@ After writing or editing a draft, run the local scorer CLI and iterate automatic
   ```
 
 If the score is `YELLOW` (`50–79`) or `RED` (`<50`), address every item in `Top Action Items` and re-run the scorer until it passes `80+ GREEN`.
+
+### Post-Writing Scorecard Summary
+
+Whenever you finish writing and scoring an article, always include a concise scorecard in your final reply listing:
+- **Final Score & Gate** (`80+ GREEN`)
+- **Word Count & Site Stage**
+- **Benchmarked Competitor URLs** (every valid URL from `competitor_urls` that the toolkit checked against)

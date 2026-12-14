@@ -95,6 +95,12 @@ If the agent's terminal sandbox blocks outbound network requests, `seo_scorer.py
    .venv\Scripts\python.exe cli\seo_scorer.py drafts\<slug>.md -s <stage>
    ```
 
+#### Post-Writing Scorecard Summary
+Whenever you finish writing and scoring an article, always include a concise scorecard in your final reply listing:
+- **Final Score & Gate** (`80+ GREEN`, or Uncapped Score if offline)
+- **Word Count & Site Stage**
+- **Benchmarked Competitor URLs** (every valid URL from `competitor_urls` that the toolkit checked against)
+
 ## References
 - [SEO + AEO + GEO Framework](references/seo-aeo-geo-framework.md)
 - [Site-Stage Adaptation & QA Gate](references/site-stage-and-qa-gate.md)
