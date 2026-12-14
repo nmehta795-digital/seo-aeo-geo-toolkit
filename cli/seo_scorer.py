@@ -22,7 +22,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import httpx
 import trafilatura
@@ -74,6 +74,44 @@ COMMERCIAL_PATH_SEGMENTS = (
     "/hire/",
 )
 TRANSACTIONAL_TITLE_PREFIXES = ("buy ", "shop ", "hire ", "order ", "pricing", "get a quote")
+
+BLOCKED_EDITORIAL_DOMAINS = (
+    "facebook.com",
+    "fb.com",
+    "instagram.com",
+    "youtube.com",
+    "youtu.be",
+    "tiktok.com",
+    "x.com",
+    "twitter.com",
+    "linkedin.com",
+    "threads.net",
+    "tumblr.com",
+    "snapchat.com",
+    "reddit.com",
+    "quora.com",
+    "stackexchange.com",
+    "stackoverflow.com",
+    "quizlet.com",
+    "chegg.com",
+    "coursehero.com",
+    "scribd.com",
+    "slideshare.net",
+    "studocu.com",
+    "googleadservices.com",
+    "doubleclick.net",
+)
+
+TRACKING_QUERY_PARAMS = {
+    "srsltid",
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "fbclid",
+    "gclid",
+}
 
 TARGET_COMPETITORS = 5
 MIN_COMPETITOR_WORDS = 250
@@ -367,7 +405,30 @@ def check_hygiene(raw_text: str, doc: ParsedDocument) -> list[str]:
 
 def extract_domain(url: str) -> str:
     """Return normalized lowercase domain without www. prefix."""
-    return urlparse(url).netloc.lower().removeprefix("www.")
+    return urlparse(url).netloc.lower().split(":")[0].removeprefix("www.")
+
+
+def clean_competitor_url(url: str) -> str:
+    """Strip noisy tracking query parameters (srsltid, utm_*, fbclid, gclid) from a URL."""
+    parsed = urlparse(url.strip())
+    if not parsed.query:
+        return url.strip()
+    kept_params = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        if k.lower() not in TRACKING_QUERY_PARAMS and not k.lower().startswith("utm_")
+    ]
+    return urlunparse(parsed._replace(query=urlencode(kept_params)))
+
+
+def is_blocked_editorial_domain(url: str) -> bool:
+    """Return True if URL belongs to social media, forums/Q&A, or flashcard/UGC repositories."""
+    host = extract_domain(url)
+    if not host:
+        return False
+    if "pinterest." in host:
+        return True
+    return any(host == dom or host.endswith(f".{dom}") for dom in BLOCKED_EDITORIAL_DOMAINS)
 
 
 def _extract_clean_text(html: str) -> str:
@@ -398,6 +459,9 @@ def check_url_intent(
     """Return a rejection reason if URL/page violates the target Content Intent, else None."""
     path = urlparse(url).path.lower()
     is_root = path in ("", "/")
+
+    if intent in ("informational", "commercial-review") and is_blocked_editorial_domain(url):
+        return "social/non-editorial domain"
 
     if intent == "informational":
         if is_root:
@@ -662,7 +726,8 @@ def _process_serp_candidates(
     seen_filtered_domains: set[str],
 ) -> None:
     """Filter and fetch SERP candidate URLs until TARGET_COMPETITORS are collected."""
-    for url in serp_urls:
+    for raw_url in serp_urls:
+        url = clean_competitor_url(raw_url)
         domain = extract_domain(url)
         if not domain:
             continue
@@ -767,7 +832,8 @@ def collect_competitors(
     serper_filtered_urls: list[str] = []
     seen_filtered_domains: set[str] = set()
 
-    for url in cited_list:
+    for raw_url in cited_list:
+        url = clean_competitor_url(raw_url)
         domain = extract_domain(url)
         if not domain or domain in seen_domains:
             continue
@@ -780,7 +846,8 @@ def collect_competitors(
         elif not quiet:
             console.print(f"[dim]Skipped AI-cited ({res.error_reason}): {domain}[/dim]")
 
-    for url in manual_urls:
+    for raw_url in manual_urls:
+        url = clean_competitor_url(raw_url)
         domain = extract_domain(url)
         if not domain or domain in seen_domains:
             continue
