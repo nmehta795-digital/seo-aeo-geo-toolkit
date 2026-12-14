@@ -154,6 +154,8 @@ class CompetitorBenchmark:
     target_count: int
     domains: list[str] = field(default_factory=list)
     competitor_urls: list[dict[str, Any]] = field(default_factory=list)
+    paa_questions: list[dict[str, str]] = field(default_factory=list)
+    related_searches: list[str] = field(default_factory=list)
     used_serp_fallback: bool = False
 
 
@@ -176,6 +178,8 @@ class ScoreResult:
     benchmark_verified: bool = False
     used_serp_fallback: bool = False
     competitor_urls: list[dict[str, Any]] = field(default_factory=list)
+    paa_questions: list[dict[str, Any]] = field(default_factory=list)
+    related_searches: list[str] = field(default_factory=list)
     blockers: list[str] = field(default_factory=list)
     recommendations: list[str] = field(default_factory=list)
     breakdown: dict[str, Any] = field(default_factory=dict)
@@ -589,10 +593,12 @@ def fetch_competitor_text(url: str, cache_dir: Path, try_jina_on_403: bool = Fal
     )
 
 
-def fetch_serper_data(keyword: str, api_key: str, num: int = SERPER_NUM_RESULTS) -> tuple[list[str], list[str]]:
-    """Query Serper.dev Google Search API for organic URLs and fallback snippet/PAA texts."""
+def fetch_serper_data(
+    keyword: str, api_key: str, num: int = SERPER_NUM_RESULTS
+) -> tuple[list[str], list[str], list[dict[str, str]], list[str]]:
+    """Query Serper.dev Google Search API for organic URLs, fallback snippets, PAA, and related searches."""
     if not keyword.strip() or not api_key.strip():
-        return [], []
+        return [], [], [], []
     try:
         resp = httpx.post(
             "https://google.serper.dev/search",
@@ -612,18 +618,30 @@ def fetch_serper_data(keyword: str, api_key: str, num: int = SERPER_NUM_RESULTS)
             combined = f"{title}. {snippet}".strip(" .")
             if combined:
                 fallback_parts.append(combined)
+
+        paa_questions: list[dict[str, str]] = []
         for paa in data.get("peopleAlsoAsk", []):
             if not isinstance(paa, dict):
                 continue
             question = str(paa.get("question", "")).strip()
             snippet = str(paa.get("snippet", "")).strip()
             title = str(paa.get("title", "")).strip()
+            if question:
+                paa_questions.append({"question": question, "snippet": snippet})
             combined = " ".join(p for p in (question, title, snippet) if p).strip()
             if combined:
                 fallback_parts.append(combined)
-        return urls, fallback_parts
+
+        related_searches: list[str] = []
+        for rel in data.get("relatedSearches", []):
+            if isinstance(rel, dict) and rel.get("query"):
+                q = str(rel["query"]).strip()
+                if q:
+                    related_searches.append(q)
+
+        return urls, fallback_parts, paa_questions, related_searches
     except (httpx.HTTPError, ValueError):
-        return [], []
+        return [], [], [], []
 
 
 def _process_serp_candidates(
@@ -672,11 +690,13 @@ def collect_competitors(
     console: Console,
     quiet: bool = False,
     intent: str = "informational",
+    cited_urls: list[str] | None = None,
 ) -> CompetitorBenchmark:
-    """Collect up to 5 valid distinct competitor domains with intent filtering and 7-day cache."""
+    """Collect up to 5 valid distinct competitor domains + AI-cited URLs with intent filtering and 7-day cache."""
+    cited_list = [u.strip() for u in (cited_urls or []) if u and u.strip()]
     cache_dir.mkdir(parents=True, exist_ok=True)
     serp_cache_key = hashlib.sha256(
-        f"{','.join(manual_urls)}::{target_keyword.strip().lower()}::{intent}".encode("utf-8")
+        f"{','.join(manual_urls)}::{','.join(cited_list)}::{target_keyword.strip().lower()}::{intent}".encode("utf-8")
     ).hexdigest()[:16]
     serp_cache_file = cache_dir / f"benchmark_{serp_cache_key}.json"
     if not manual_urls and serp_cache_file.exists():
@@ -688,13 +708,15 @@ def collect_competitors(
                 valid_entries: list[dict[str, Any]] = []
                 for entry in entries:
                     u = str(entry.get("url", ""))
+                    src = str(entry.get("source", "serp"))
                     if u:
                         res = _read_url_cache(cache_dir, u)
-                        if res is not None and not check_url_intent(
-                            res.url, intent, page_title=res.page_title, word_count=res.word_count
+                        if res is not None and (
+                            src == "ai_cited"
+                            or not check_url_intent(res.url, intent, page_title=res.page_title, word_count=res.word_count)
                         ):
                             texts.append(res.text)
-                            valid_entries.append({"url": res.url, "word_count": res.word_count})
+                            valid_entries.append({"url": res.url, "word_count": res.word_count, "source": src})
                 if len(valid_entries) >= 2:
                     return CompetitorBenchmark(
                         texts=texts,
@@ -702,6 +724,8 @@ def collect_competitors(
                         target_count=int(cached.get("target_count", TARGET_COMPETITORS)),
                         domains=[extract_domain(e["url"]) for e in valid_entries],
                         competitor_urls=valid_entries,
+                        paa_questions=cached.get("paa_questions", []),
+                        related_searches=cached.get("related_searches", []),
                         used_serp_fallback=bool(cached.get("used_serp_fallback", False)),
                     )
         except (ValueError, TypeError, OSError):
@@ -712,6 +736,19 @@ def collect_competitors(
     valid_domains: list[str] = []
     competitor_urls: list[dict[str, Any]] = []
 
+    for url in cited_list:
+        domain = extract_domain(url)
+        if not domain or domain in seen_domains:
+            continue
+        res = fetch_competitor_text(url, cache_dir, try_jina_on_403=True)
+        if res.ok:
+            seen_domains.add(domain)
+            valid_domains.append(domain)
+            valid_texts.append(res.text)
+            competitor_urls.append({"url": res.url, "word_count": res.word_count, "source": "ai_cited"})
+        elif not quiet:
+            console.print(f"[dim]Skipped AI-cited ({res.error_reason}): {domain}[/dim]")
+
     for url in manual_urls:
         domain = extract_domain(url)
         if not domain or domain in seen_domains:
@@ -721,20 +758,24 @@ def collect_competitors(
             seen_domains.add(domain)
             valid_domains.append(domain)
             valid_texts.append(res.text)
-            competitor_urls.append({"url": res.url, "word_count": res.word_count})
+            competitor_urls.append({"url": res.url, "word_count": res.word_count, "source": "manual"})
         elif not quiet:
             console.print(f"[dim]Skipped {res.error_reason}: {domain}[/dim]")
 
     serper_key = os.getenv("SERPER_API_KEY", "").strip()
     serper_used = False
     serp_fallback_parts: list[str] = []
+    paa_questions: list[dict[str, str]] = []
+    related_searches: list[str] = []
     should_query_serp = bool(serper_key and target_keyword.strip()) and (
         not manual_urls or len(valid_texts) < 3
     )
 
     if should_query_serp:
         serper_used = True
-        serp_urls, serp_fallback_parts = fetch_serper_data(target_keyword, serper_key, num=SERPER_NUM_RESULTS)
+        serp_urls, serp_fallback_parts, paa_questions, related_searches = fetch_serper_data(
+            target_keyword, serper_key, num=SERPER_NUM_RESULTS
+        )
         _process_serp_candidates(
             serp_urls,
             intent,
@@ -750,8 +791,18 @@ def collect_competitors(
             editorial_query = f"{target_keyword.strip()} guide OR blog OR tips"
             if not quiet:
                 console.print(f"[dim]Running editorial fallback search: {editorial_query}[/dim]")
-            extra_urls, extra_fallback = fetch_serper_data(editorial_query, serper_key, num=SERPER_NUM_RESULTS)
+            extra_urls, extra_fallback, extra_paa, extra_rel = fetch_serper_data(
+                editorial_query, serper_key, num=SERPER_NUM_RESULTS
+            )
             serp_fallback_parts.extend(extra_fallback)
+            seen_q = {p["question"].lower() for p in paa_questions}
+            for p in extra_paa:
+                if p["question"].lower() not in seen_q:
+                    paa_questions.append(p)
+                    seen_q.add(p["question"].lower())
+            for r in extra_rel:
+                if r not in related_searches:
+                    related_searches.append(r)
             _process_serp_candidates(
                 extra_urls,
                 intent,
@@ -777,7 +828,7 @@ def collect_competitors(
                 )
 
     target_count = len(manual_urls) if (manual_urls and not serper_used) else TARGET_COMPETITORS
-    if not manual_urls and competitor_urls:
+    if not manual_urls and (competitor_urls or paa_questions or related_searches):
         serp_cache_file.write_text(
             json.dumps(
                 {
@@ -787,6 +838,8 @@ def collect_competitors(
                     "target_count": target_count,
                     "used_serp_fallback": used_serp_fallback,
                     "competitor_urls": competitor_urls,
+                    "paa_questions": paa_questions,
+                    "related_searches": related_searches,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -800,6 +853,8 @@ def collect_competitors(
         target_count=target_count,
         domains=valid_domains,
         competitor_urls=competitor_urls,
+        paa_questions=paa_questions,
+        related_searches=related_searches,
         used_serp_fallback=used_serp_fallback,
     )
 
@@ -1085,6 +1140,45 @@ def assign_gate(score: int, blockers: list[str]) -> tuple[int, str]:
     return score, "RED"
 
 
+_STOPWORDS = {
+    "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
+    "is", "are", "was", "were", "do", "does", "did", "can", "could", "should",
+    "would", "will", "the", "a", "an", "for", "and", "or", "in", "on", "to",
+    "of", "with", "my", "your", "you", "they", "their", "it", "this", "that",
+}
+
+
+def evaluate_paa_coverage(
+    doc: ParsedDocument,
+    paa_questions: list[dict[str, str]],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Check which Serper peopleAlsoAsk questions are covered by the draft."""
+    if not paa_questions:
+        return [], []
+    searchable = (
+        " ".join(t for _, t, _ in doc.headings).lower() + "\n" + doc.plain_text.lower()
+    )
+    evaluated: list[dict[str, Any]] = []
+    missing_recs: list[str] = []
+    for item in paa_questions:
+        q = str(item.get("question", "")).strip()
+        if not q:
+            continue
+        q_lower = q.lower()
+        tokens = [w for w in re.findall(r"\b[a-z0-9]{3,}\b", q_lower) if w not in _STOPWORDS]
+        if q_lower in searchable:
+            covered = True
+        elif tokens:
+            hits = sum(1 for tok in tokens if tok in searchable)
+            covered = (hits / len(tokens)) >= 0.6
+        else:
+            covered = False
+        evaluated.append({"question": q, "covered": covered, "snippet": item.get("snippet", "")})
+        if not covered:
+            missing_recs.append(f'Answer missing PAA question: "{q}"')
+    return evaluated, missing_recs
+
+
 def evaluate_file(
     file_path: Path,
     keyword_override: str | None,
@@ -1127,6 +1221,9 @@ def evaluate_file(
         final_total = min(final_total, 79)
         gate = "YELLOW"
 
+    paa_evaluated, paa_recs = evaluate_paa_coverage(doc, benchmark.paa_questions)
+    all_recs = seo_recs + ai_recs + paa_recs
+
     return ScoreResult(
         file=str(file_path),
         title=str(doc.frontmatter.get("title", file_path.stem)),
@@ -1143,8 +1240,10 @@ def evaluate_file(
         benchmark_verified=benchmark_verified,
         used_serp_fallback=benchmark.used_serp_fallback,
         competitor_urls=benchmark.competitor_urls,
+        paa_questions=paa_evaluated,
+        related_searches=benchmark.related_searches,
         blockers=blockers,
-        recommendations=seo_recs + ai_recs,
+        recommendations=all_recs,
         breakdown={"seo": seo_bd, "ai": ai_bd},
     )
 
@@ -1190,9 +1289,20 @@ def render_rich_report(results: list[ScoreResult], console: Console) -> None:
         console.print(f"\n[bold cyan]Benchmarked Competitor URLs ({Path(r.file).name}):[/bold cyan]")
         if r.competitor_urls:
             for item in r.competitor_urls:
-                console.print(f"  - {item['url']} ({item['word_count']:,} words)")
+                src_tag = " [AI-cited]" if item.get("source") == "ai_cited" else ""
+                console.print(f"  - {item['url']} ({item['word_count']:,} words){src_tag}")
         else:
             console.print("  - [dim](none)[/dim]")
+
+        console.print(f"[bold cyan]Target AI/PAA Questions Discovered ({Path(r.file).name}):[/bold cyan]")
+        if r.paa_questions:
+            for q_item in r.paa_questions:
+                badge = "[green]covered[/green]" if q_item["covered"] else "[yellow]missing[/yellow]"
+                console.print(f"  - [{badge}] {q_item['question']}")
+        else:
+            console.print("  - [dim](none — offline/no SERP data)[/dim]")
+        if r.related_searches:
+            console.print(f"[dim]  Related Searches: {', '.join(r.related_searches[:8])}[/dim]")
 
     for r in results:
         if not r.benchmark_verified:
@@ -1312,6 +1422,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Optional competitor URLs for TF-IDF semantic overlap scoring",
     )
+    parser.add_argument(
+        "-c",
+        "--cited-urls",
+        nargs="*",
+        default=[],
+        help="Optional AI-cited URLs (ChatGPT/Perplexity/AI Overviews) to benchmark alongside SERP competitors",
+    )
     parser.add_argument("--csv", help="Path to write CSV batch report")
     parser.add_argument("--slack", action="store_true", help="Send summary alert to SLACK_WEBHOOK_URL")
     parser.add_argument("--json", action="store_true", help="Print raw JSON output instead of Rich table")
@@ -1354,7 +1471,18 @@ def main() -> int:
         target_intent = (args.intent or str(doc.frontmatter.get("intent", "informational"))).strip().lower()
         if target_intent not in VALID_INTENTS:
             target_intent = "informational"
-        cache_key = f"{','.join(args.competitor_urls)}::{target_kw.lower()}::{target_intent}"
+        fm_cited = doc.frontmatter.get("ai_cited_urls") or []
+        if isinstance(fm_cited, str):
+            fm_cited_list = [u.strip() for u in fm_cited.split(",") if u.strip()]
+        elif isinstance(fm_cited, list):
+            fm_cited_list = [str(u).strip() for u in fm_cited if str(u).strip()]
+        else:
+            fm_cited_list = []
+        combined_cited = list(dict.fromkeys([*args.cited_urls, *fm_cited_list]))
+
+        cache_key = (
+            f"{','.join(args.competitor_urls)}::{','.join(combined_cited)}::{target_kw.lower()}::{target_intent}"
+        )
         if cache_key not in benchmark_cache:
             benchmark_cache[cache_key] = collect_competitors(
                 manual_urls=args.competitor_urls,
@@ -1363,6 +1491,7 @@ def main() -> int:
                 console=console,
                 quiet=args.json,
                 intent=target_intent,
+                cited_urls=combined_cited,
             )
         results.append(
             evaluate_file(

@@ -18,10 +18,11 @@ Whenever a user gives a broad seed keyword or topic idea without a finalized tit
    - Ask the user to confirm **Content Intent** (`1. Informational Blog/Guide` [default for `thursd.com`], `2. Commercial Review/Listicle`, `3. Commercial Service Page`, `4. E-Commerce Product/Category Page`).
    - Propose **3 distinct, high-potential article angles** for the primary keyword (e.g., a comprehensive pillar guide, a step-by-step tactical playbook, and a cost/tools/comparison angle).
    - For each option, show **Proposed H1 / SEO Title** (`<= 60 chars`), **Search & AI Intent**, and **Recommended Site Stage** (`established` for `thursd.com`, `growing`, or `zero-authority`).
-   - Stop and ask the user which option (`1`, `2`, or `3`), **Content Intent**, and target domain/stage to execute.
+   - Output **3 Suggested AI Search Prompts** the writer can paste into free ChatGPT Search or Perplexity to grab top cited URLs, plus: *"Paste any URLs ChatGPT or Perplexity cited if you want me to reverse-engineer and out-rank them."*
+   - Stop and ask the user which option (`1`, `2`, or `3`), **Content Intent**, target domain/stage, and any AI-cited URLs to execute.
 2. **Turn 2 — Autonomous Drafting, Scoring & Self-Correction to 80+ GREEN**:
-   - Generate the complete Markdown article following all SEO/AEO/GEO rules (valid YAML frontmatter including `intent: <chosen_intent>`, 40–60 word Answer Capsules under H2s, Markdown comparison table, FAQ section with clean question headings, and concrete metrics) and save it to `drafts/<slug>.md`.
-   - Automatically run `cli/seo_scorer.py` on `drafts/<slug>.md` with `-s <stage> -i <intent>`.
+   - Generate the complete Markdown article following all SEO/AEO/GEO rules (valid YAML frontmatter including `intent: <chosen_intent>` and `ai_cited_urls:` if cited URLs were provided, 40–60 word Answer Capsules under H2s, Markdown comparison table, FAQ section with clean question headings, and concrete metrics) and save it to `drafts/<slug>.md`.
+   - Automatically run `cli/seo_scorer.py` on `drafts/<slug>.md` with `-s <stage> -i <intent>` (and `-c <cited_urls>` if provided outside frontmatter).
    - If the score is below `80` (`YELLOW` or `RED`), automatically revise `drafts/<slug>.md` to fix every item in `Top Action Items` and re-run `seo_scorer.py` (up to 3 passes) until it hits **`80+ GREEN`**.
    - Present the **final scorecard (Final Score & Gate `80+ GREEN`, Word Count & Site Stage, Intent, and Benchmarked Competitor URLs from `competitor_urls`)** first, followed by the **complete finished Markdown article** (or file path) ready for CMS upload.
 
@@ -38,6 +39,7 @@ description: "Meta description with primary keyword (120-160 chars)."
 slug: "url-friendly-slug"
 site_stage: "established" # zero-authority | growing | established
 intent: "informational" # informational | commercial-review | service-page | product-page
+ai_cited_urls: [] # optional list of ChatGPT/Perplexity/AI Overview cited URLs
 author: "Author Name"
 last_updated: "YYYY-MM-DD"
 ---

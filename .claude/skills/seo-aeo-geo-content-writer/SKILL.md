@@ -29,12 +29,14 @@ Whenever a user gives a broad seed keyword or topic idea without a finalized tit
    - **Proposed H1 / SEO Title** (`<= 60 chars`)
    - **Search & AI Intent** (who is searching and what problem it solves)
    - **Recommended Site Stage** (`established` for `thursd.com`, `growing`, or `zero-authority`)
-4. **Stop** after presenting the intent choices and 3 options, and ask the user which option (`1`, `2`, or `3`), **Content Intent**, and **Site Stage** to execute.
+4. **Suggested AI Search Prompts**: Always output **3 Suggested AI Search Prompts** the writer can paste into free ChatGPT Search or Perplexity to grab top cited URLs, followed by:
+   *"Paste any URLs ChatGPT or Perplexity cited if you want me to reverse-engineer and out-rank them."*
+5. **Stop** after presenting the intent choices, 3 options, and AI prompts, and ask the user which option (`1`, `2`, or `3`), **Content Intent**, **Site Stage**, and any AI-cited URLs to execute.
 
 ### Turn 2 — Autonomous Drafting, Scoring & Self-Correction to 80+ GREEN
 Once the user picks an option:
-1. **Draft & Save**: Generate the complete Markdown article following all SEO/AEO/GEO rules (valid YAML frontmatter including `intent: <chosen_intent>`, 40–60 word Answer Capsules under H2s, Markdown comparison table, FAQ section with clean question headings, and concrete metrics) and save it to `drafts/<slug>.md`.
-2. **Auto-Score**: Automatically run the local scorer CLI in the terminal:
+1. **Draft & Save**: Generate the complete Markdown article following all SEO/AEO/GEO rules (valid YAML frontmatter including `intent: <chosen_intent>` and, if the user provided cited URLs, `ai_cited_urls:` listing them; 40–60 word Answer Capsules under H2s; Markdown comparison table; FAQ section with clean question headings; and concrete metrics) and save it to `drafts/<slug>.md`.
+2. **Auto-Score**: Automatically run the local scorer CLI in the terminal (passing `-c <cited_urls>` if provided outside frontmatter):
    - Windows: `.venv\Scripts\python.exe cli\seo_scorer.py drafts\<slug>.md -s <stage> -i <intent>`
    - macOS / Linux: `.venv/bin/python cli/seo_scorer.py drafts/<slug>.md -s <stage> -i <intent>`
 3. **Self-Correct to 80+ GREEN**: If the score is below `80` (`YELLOW` or `RED`), automatically revise `drafts/<slug>.md` to fix every item in `Top Action Items` and re-run `seo_scorer.py` (up to 3 passes) until it hits **80+ GREEN**.
@@ -77,6 +79,7 @@ secondary_keywords:
   - "secondary term two"
 site_stage: "zero-authority" # zero-authority | growing | established
 intent: "informational" # informational | commercial-review | service-page | product-page
+ai_cited_urls: [] # optional list of ChatGPT/Perplexity/AI Overview cited URLs
 author: "Author Name"
 date: "YYYY-MM-DD"
 ---
