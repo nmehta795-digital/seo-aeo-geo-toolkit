@@ -154,9 +154,11 @@ class CompetitorBenchmark:
     target_count: int
     domains: list[str] = field(default_factory=list)
     competitor_urls: list[dict[str, Any]] = field(default_factory=list)
+    serp_snippet_urls: list[str] = field(default_factory=list)
     paa_questions: list[dict[str, str]] = field(default_factory=list)
     related_searches: list[str] = field(default_factory=list)
     used_serp_fallback: bool = False
+    benchmark_mode: str = "unverified"
 
 
 @dataclass
@@ -176,8 +178,10 @@ class ScoreResult:
     competitors_valid: int = 0
     competitors_target: int = TARGET_COMPETITORS
     benchmark_verified: bool = False
+    benchmark_mode: str = "unverified"
     used_serp_fallback: bool = False
     competitor_urls: list[dict[str, Any]] = field(default_factory=list)
+    serp_snippet_urls: list[str] = field(default_factory=list)
     paa_questions: list[dict[str, Any]] = field(default_factory=list)
     related_searches: list[str] = field(default_factory=list)
     blockers: list[str] = field(default_factory=list)
@@ -654,19 +658,27 @@ def _process_serp_candidates(
     valid_domains: list[str],
     valid_texts: list[str],
     competitor_urls: list[dict[str, Any]],
+    serper_filtered_urls: list[str],
+    seen_filtered_domains: set[str],
 ) -> None:
     """Filter and fetch SERP candidate URLs until TARGET_COMPETITORS are collected."""
     for url in serp_urls:
-        if len(valid_texts) >= TARGET_COMPETITORS:
-            break
         domain = extract_domain(url)
-        if not domain or domain in seen_domains:
+        if not domain:
             continue
         pre_reject = check_url_intent(url, intent)
         if pre_reject:
-            if not quiet:
+            if len(valid_texts) < TARGET_COMPETITORS and domain not in seen_domains and not quiet:
                 console.print(f"[dim]Skipped {pre_reject}: {domain} -> trying next SERP result[/dim]")
             continue
+
+        if domain not in seen_filtered_domains:
+            seen_filtered_domains.add(domain)
+            serper_filtered_urls.append(url)
+
+        if len(valid_texts) >= TARGET_COMPETITORS or domain in seen_domains:
+            continue
+
         res = fetch_competitor_text(url, cache_dir, try_jina_on_403=False)
         if not res.ok:
             if not quiet:
@@ -724,9 +736,26 @@ def collect_competitors(
                         target_count=int(cached.get("target_count", TARGET_COMPETITORS)),
                         domains=[extract_domain(e["url"]) for e in valid_entries],
                         competitor_urls=valid_entries,
+                        serp_snippet_urls=cached.get("serp_snippet_urls", []),
                         paa_questions=cached.get("paa_questions", []),
                         related_searches=cached.get("related_searches", []),
                         used_serp_fallback=bool(cached.get("used_serp_fallback", False)),
+                        benchmark_mode=str(cached.get("benchmark_mode", "full-text")),
+                    )
+                cached_fallback = str(cached.get("fallback_corpus", "")).strip()
+                cached_snippet_urls = cached.get("serp_snippet_urls", [])
+                if cached.get("benchmark_mode") == "serp-snippets" and cached_fallback and len(cached_snippet_urls) >= 3:
+                    return CompetitorBenchmark(
+                        texts=[*texts, cached_fallback],
+                        valid_count=len(valid_entries),
+                        target_count=int(cached.get("target_count", TARGET_COMPETITORS)),
+                        domains=[extract_domain(u) for u in cached_snippet_urls],
+                        competitor_urls=valid_entries,
+                        serp_snippet_urls=cached_snippet_urls,
+                        paa_questions=cached.get("paa_questions", []),
+                        related_searches=cached.get("related_searches", []),
+                        used_serp_fallback=True,
+                        benchmark_mode="serp-snippets",
                     )
         except (ValueError, TypeError, OSError):
             pass
@@ -735,6 +764,8 @@ def collect_competitors(
     seen_domains: set[str] = set()
     valid_domains: list[str] = []
     competitor_urls: list[dict[str, Any]] = []
+    serper_filtered_urls: list[str] = []
+    seen_filtered_domains: set[str] = set()
 
     for url in cited_list:
         domain = extract_domain(url)
@@ -786,6 +817,8 @@ def collect_competitors(
             valid_domains,
             valid_texts,
             competitor_urls,
+            serper_filtered_urls,
+            seen_filtered_domains,
         )
         if intent == "informational" and len(valid_texts) < 3:
             editorial_query = f"{target_keyword.strip()} guide OR blog OR tips"
@@ -813,22 +846,34 @@ def collect_competitors(
                 valid_domains,
                 valid_texts,
                 competitor_urls,
+                serper_filtered_urls,
+                seen_filtered_domains,
             )
 
     full_valid_count = len(valid_texts)
     used_serp_fallback = False
-    if full_valid_count < 2 and serp_fallback_parts:
+    serp_snippet_urls: list[str] = []
+    fallback_corpus = ""
+    if full_valid_count >= 2:
+        benchmark_mode = "full-text"
+    elif serp_fallback_parts and len(serper_filtered_urls) >= 3:
         fallback_corpus = "\n".join(serp_fallback_parts)
         if len(fallback_corpus.split()) > 50:
             valid_texts.append(fallback_corpus)
             used_serp_fallback = True
+            benchmark_mode = "serp-snippets"
+            serp_snippet_urls = serper_filtered_urls[:TARGET_COMPETITORS]
             if not quiet:
                 console.print(
                     "[dim]Fewer than 2 full competitor articles succeeded; using SERP snippets fallback corpus.[/dim]"
                 )
+        else:
+            benchmark_mode = "unverified"
+    else:
+        benchmark_mode = "unverified"
 
     target_count = len(manual_urls) if (manual_urls and not serper_used) else TARGET_COMPETITORS
-    if not manual_urls and (competitor_urls or paa_questions or related_searches):
+    if not manual_urls and (competitor_urls or serp_snippet_urls or paa_questions or related_searches):
         serp_cache_file.write_text(
             json.dumps(
                 {
@@ -836,8 +881,11 @@ def collect_competitors(
                     "intent": intent,
                     "cached_at": time.time(),
                     "target_count": target_count,
+                    "benchmark_mode": benchmark_mode,
                     "used_serp_fallback": used_serp_fallback,
                     "competitor_urls": competitor_urls,
+                    "serp_snippet_urls": serp_snippet_urls,
+                    "fallback_corpus": fallback_corpus,
                     "paa_questions": paa_questions,
                     "related_searches": related_searches,
                 },
@@ -853,9 +901,11 @@ def collect_competitors(
         target_count=target_count,
         domains=valid_domains,
         competitor_urls=competitor_urls,
+        serp_snippet_urls=serp_snippet_urls,
         paa_questions=paa_questions,
         related_searches=related_searches,
         used_serp_fallback=used_serp_fallback,
+        benchmark_mode=benchmark_mode,
     )
 
 
@@ -1204,16 +1254,10 @@ def evaluate_file(
     )
     ai_score, ai_bd, ai_recs = score_ai_extractability(doc)
 
-    benchmark_verified = benchmark.valid_count >= 2
+    benchmark_verified = benchmark.valid_count >= 2 or benchmark.benchmark_mode == "serp-snippets"
     if not benchmark_verified:
         seo_score = min(seo_score, 30)
-        if benchmark.used_serp_fallback:
-            seo_recs.insert(
-                0,
-                "SERP snippets fallback used (<2 full competitor articles) — SEO capped at 30/50.",
-            )
-        else:
-            seo_recs.insert(0, "Insufficient competitor text — SEO benchmark unverified (SEO capped at 30/50).")
+        seo_recs.insert(0, "Insufficient competitor text — SEO benchmark unverified (SEO capped at 30/50).")
 
     raw_total = seo_score + ai_score
     final_total, gate = assign_gate(raw_total, blockers)
@@ -1238,8 +1282,10 @@ def evaluate_file(
         competitors_valid=benchmark.valid_count,
         competitors_target=benchmark.target_count,
         benchmark_verified=benchmark_verified,
+        benchmark_mode=benchmark.benchmark_mode,
         used_serp_fallback=benchmark.used_serp_fallback,
         competitor_urls=benchmark.competitor_urls,
+        serp_snippet_urls=benchmark.serp_snippet_urls,
         paa_questions=paa_evaluated,
         related_searches=benchmark.related_searches,
         blockers=blockers,
@@ -1267,9 +1313,12 @@ def render_rich_report(results: list[ScoreResult], console: Console) -> None:
     for r in results:
         items = r.blockers + r.recommendations[:3]
         notes = "\n".join(f"- {item}" for item in items[:4]) if items else "Publish-ready"
-        comp_label = f"{r.competitors_valid}/{r.competitors_target} valid"
-        if r.used_serp_fallback:
-            comp_label += "\n(SERP snippets fallback)"
+        if r.benchmark_mode == "serp-snippets":
+            comp_label = f"{len(r.serp_snippet_urls)}/{r.competitors_target} SERP\n(serp-snippets)"
+        else:
+            comp_label = f"{r.competitors_valid}/{r.competitors_target} valid"
+            if r.used_serp_fallback:
+                comp_label += "\n(SERP snippets fallback)"
         comp_cell = f"[green]{comp_label}[/green]" if r.benchmark_verified else f"[yellow]{comp_label}[/yellow]"
         table.add_row(
             Path(r.file).name,
@@ -1286,12 +1335,17 @@ def render_rich_report(results: list[ScoreResult], console: Console) -> None:
 
     console.print(table)
     for r in results:
-        console.print(f"\n[bold cyan]Benchmarked Competitor URLs ({Path(r.file).name}):[/bold cyan]")
         if r.competitor_urls:
+            console.print(f"\n[bold cyan]Benchmarked Competitor URLs (Full Text) ({Path(r.file).name}):[/bold cyan]")
             for item in r.competitor_urls:
                 src_tag = " [AI-cited]" if item.get("source") == "ai_cited" else ""
                 console.print(f"  - {item['url']} ({item['word_count']:,} words){src_tag}")
+        elif r.serp_snippet_urls:
+            console.print(f"\n[bold cyan]Benchmarked Competitor URLs (SERP Snippet Corpus) ({Path(r.file).name}):[/bold cyan]")
+            for u in r.serp_snippet_urls:
+                console.print(f"  - {u}")
         else:
+            console.print(f"\n[bold cyan]Benchmarked Competitor URLs ({Path(r.file).name}):[/bold cyan]")
             console.print("  - [dim](none)[/dim]")
 
         console.print(f"[bold cyan]Target AI/PAA Questions Discovered ({Path(r.file).name}):[/bold cyan]")
@@ -1342,6 +1396,7 @@ def write_csv_report(results: list[ScoreResult], csv_path: Path) -> None:
         "competitors_valid",
         "competitors_target",
         "benchmark_verified",
+        "benchmark_mode",
         "competitor_urls",
         "seo_score",
         "ai_score",
@@ -1365,7 +1420,10 @@ def write_csv_report(results: list[ScoreResult], csv_path: Path) -> None:
                     "competitors_valid": r.competitors_valid,
                     "competitors_target": r.competitors_target,
                     "benchmark_verified": r.benchmark_verified,
-                    "competitor_urls": "; ".join(item["url"] for item in r.competitor_urls),
+                    "benchmark_mode": r.benchmark_mode,
+                    "competitor_urls": "; ".join(
+                        [item["url"] for item in r.competitor_urls] if r.competitor_urls else r.serp_snippet_urls
+                    ),
                     "seo_score": r.seo_score,
                     "ai_score": r.ai_score,
                     "total_score": r.total_score,
